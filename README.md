@@ -1,4 +1,4 @@
-# lamanie-hashy
+# Łamanie hashy - projekt na laboratorium z przedmiotu Sieci Komputerowe 2
 
 ## Opis
 
