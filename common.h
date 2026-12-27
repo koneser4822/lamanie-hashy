@@ -2,28 +2,28 @@
 #define COMMON_H
 
 #include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 typedef uint32_t ClientId;
 typedef uint32_t JobId;
 
-/* Typ wiadomosci protokolu, zapisywany jako pierwsze pole naglowka ramki. */
+/* Typ wiadomosci protokolu, pierwsze pole naglowka ramki. */
 typedef enum {
     MSG_HELLO,             /* klient -> serwer, pierwsze polaczenie */
-    MSG_ID_ASSIGN,         /* serwer -> klient, nadanie lub potwierdzenie ClientId */
-    MSG_JOB_SUBMIT,        /* submitter -> serwer, zgloszenie hash+mask do zlamania */
-    MSG_JOB_ASSIGN,        /* serwer -> worker, przydzial fragmentu zadania */
-    MSG_JOB_ABORT,         /* serwer -> worker, polecenie przerwania biezacego fragmentu */
-    MSG_JOB_RESULT,        /* worker -> serwer oraz serwer -> submitter, wynik zadania */
-    MSG_PROGRESS_REQUEST,  /* submitter -> serwer, zapytanie o procent wykonania */
-    MSG_PROGRESS_REPLY,    /* serwer -> submitter, odpowiedz z procentem wykonania */
-    MSG_STATE_CHANGE,      /* serwer -> submitter/obserwator, powiadomienie push o zmianie stanu */
-    MSG_HEARTBEAT,         /* worker -> serwer, sygnal aktywnosci */
-    MSG_OBSERVER_SNAPSHOT  /* serwer -> obserwator, pelny opis stanu systemu */
+    MSG_ID_ASSIGN,         /* serwer -> klient, nadanie ClientId */
+    MSG_JOB_SUBMIT,        /* submitter -> serwer, zgloszenie hash+mask */
+    MSG_JOB_ASSIGN,        /* serwer -> worker, przydzial fragmentu */
+    MSG_JOB_ABORT,         /* serwer -> worker, przerwij fragment */
+    MSG_JOB_RESULT,        /* worker -> serwer, serwer -> submitter, wynik */
+    MSG_PROGRESS_REQUEST,  /* submitter -> serwer, zapytanie o postep */
+    MSG_PROGRESS_REPLY,    /* serwer -> submitter, odpowiedz z procentem */
+    MSG_STATE_CHANGE,      /* serwer -> submitter/obserwator, push */
+    MSG_HEARTBEAT,         /* worker -> serwer, sygnal zycia */
+    MSG_OBSERVER_SNAPSHOT  /* serwer -> obserwator, stan systemu */
 } MsgType;
 
-/* Stan pojedynczego zadania (Job) w cyklu zycia: oczekuje w kolejce,
- * jest liczone przez workerow, lub zostalo zakonczone jednym z dwoch
- * mozliwych wynikow. */
+/* Stan zadania: czeka w kolejce, jest liczone, albo zakonczone. */
 typedef enum {
     JOB_WAITING,
     JOB_IN_PROGRESS,
@@ -31,41 +31,33 @@ typedef enum {
     JOB_DONE_NOT_FOUND
 } JobState;
 
-/* Rola klienta zadeklarowana przy MSG_HELLO, decyduje jak serwer go
- * traktuje (worker dostaje zadania, submitter zglasza je i czeka na
- * wynik, observer dostaje tylko powiadomienia o stanie systemu). */
+/* Rola klienta z MSG_HELLO.
+ * Worker liczy fragmenty, submitter zglasza zadanie i czeka na wynik, observer tylko ogląda stan systemu. */
 typedef enum {
     ROLE_SUBMITTER,
     ROLE_WORKER,
     ROLE_OBSERVER
 } ClientRole;
 
-/* Payload wiadomosci MSG_HELLO. known_id to ClientId odczytany wczesniej
- * z lokalnego pliku klienta (0 jesli klient laczy sie pierwszy raz). */
+/* Payload MSG_HELLO. known_id to ClientId z pliku lokalnego, 0 przy pierwszym polaczeniu. */
 typedef struct {
     ClientId known_id;
     ClientRole role;
 } HelloPayload;
 
-/* Payload wiadomosci MSG_ID_ASSIGN. id to ClientId nadany przez serwer
- * (nowy, albo potwierdzenie known_id z HelloPayload), ktory klient ma
- * zapisac lokalnie i przesylac przy kolejnych polaczeniach. */
+/* Payload MSG_ID_ASSIGN. id - przydzielony ClientId do zapisania lokalnie przez klienta. */
 typedef struct {
     ClientId id;
 } IdAssignPayload;
 
-/* Payload wiadomosci MSG_JOB_SUBMIT. hash to szukany skrot SHA-256 w
- * postaci hex (zakonczony '\0'), mask to maska hashcat opisujaca
- * przestrzen mozliwych tekstow jawnych. */
+/* Payload MSG_JOB_SUBMIT. hash - szukany SHA-256 jako hex, mask - maska hashcat. */
 typedef struct {
     char hash[65];
     char mask[64];
 } JobSubmitPayload;
 
-/* Payload wiadomosci MSG_JOB_ASSIGN. Opisuje jeden fragment zadania
- * job_id: hash i mask jak w JobSubmitPayload, skip i limit to parametry
- * przekazywane do hashcat (-s/-l) wyznaczajace rozlaczny zakres
- * przestrzeni maski przydzielony temu workerowi. */
+/* Payload MSG_JOB_ASSIGN, jeden fragment zadania job_id.
+ * skip i limit to parametry -s/-l dla hashcat, wyznaczaja zakres tego workera. */
 typedef struct {
     JobId job_id;
     char hash[65];
@@ -74,78 +66,59 @@ typedef struct {
     uint64_t limit;
 } JobAssignPayload;
 
-/* Payload wiadomosci MSG_JOB_ABORT, wskazuje ktore zadanie worker ma
- * natychmiast przerwac (inny worker juz znalazl rozwiazanie). */
+/* Payload MSG_JOB_ABORT. job_id - zadanie do natychmiastowego przerwania. */
 typedef struct {
     JobId job_id;
 } JobAbortPayload;
 
-/* Payload wiadomosci MSG_JOB_RESULT. found mowi czy w przeszukanym
- * fragmencie znaleziono rozwiazanie, result zawiera odzyskany tekst
- * jawny (wazny tylko gdy found jest prawda). */
+/* Payload MSG_JOB_RESULT. found - czy fragment dal rozwiazanie, result - odzyskany tekst. */
 typedef struct {
     JobId job_id;
     bool found;
     char result[128];
 } JobResultPayload;
 
-/* Payload wiadomosci MSG_PROGRESS_REQUEST, identyfikuje zadanie ktorego
- * postep interesuje submittera. */
+/* Payload MSG_PROGRESS_REQUEST. job_id - zadanie, ktorego postep sprawdzamy. */
 typedef struct {
     JobId job_id;
 } ProgressRequestPayload;
 
-/* Payload wiadomosci MSG_PROGRESS_REPLY. percent ma znaczenie wylacznie
- * gdy state rowna sie JOB_IN_PROGRESS i oznacza procent sprawdzonych
- * dotychczas fragmentow przestrzeni maski. */
+/* Payload MSG_PROGRESS_REPLY. percent liczy sie tylko przy state == JOB_IN_PROGRESS. */
 typedef struct {
     JobId job_id;
     JobState state;
     double percent;
 } ProgressReplyPayload;
 
-/* Payload wiadomosci MSG_STATE_CHANGE, powiadamia submittera lub
- * obserwatora ze zadanie job_id przeszlo do stanu new_state, bez
- * koniecznosci odpytywania serwera. */
+/* Payload MSG_STATE_CHANGE. Push info o zmianie stanu job_id na new_state. */
 typedef struct {
     JobId job_id;
     JobState new_state;
 } StateChangePayload;
 
-/* Payload wiadomosci MSG_HEARTBEAT, potwierdza serwerowi ze worker
- * client_id nadal zyje i pracuje. */
+/* Payload MSG_HEARTBEAT. client_id - worker nadal aktywny. */
 typedef struct {
     ClientId client_id;
 } HeartbeatPayload;
 
-/* Wysyla jedna wiadomosc protokolu na gniazdo fd: naglowek zlozony z typu
- * i dlugosci payloadu, nastepnie payload_len bajtow danych spod payload.
- * Obsluguje czesciowe zapisy w petli, az do wyslania calosci. Nie
- * modyfikuje danych wejsciowych. Zwraca 0 po poprawnym wyslaniu calej
- * wiadomosci, -1 jesli write/send zwrocilo blad. */
+/* Wysyla na fd naglowek (type + payload_len) i payload_len bajtow z payload.
+ * Petla az do wyslania calosci, nic nie modyfikuje poza gniazdem.
+ * Zwraca 0 przy sukcesie, -1 przy bledzie write/send. */
 int send_msg(int fd, MsgType type, const void *payload, uint32_t payload_len);
 
-/* Odbiera jedna wiadomosc protokolu z gniazda fd: najpierw naglowek, z
- * ktorego pochodzi *type_out oraz dlugosc payloadu, nastepnie sam
- * payload, zapisywany do bufora buf (ktorego pojemnosc okresla
- * buf_capacity). Jesli odebrana dlugosc payloadu przekracza
- * buf_capacity, funkcja nie zapisuje nic do buf i zwraca -1, aby
- * uniknac przepelnienia bufora wywolujacego. Po powrocie
- * *payload_len_out zawiera faktyczna liczbe zapisanych bajtow. Zwraca 0
- * po poprawnym odebraniu calej wiadomosci, -1 przy bledzie odczytu lub
- * gdy druga strona zamknela polaczenie w trakcie odbierania. */
+/* Odbiera z fd naglowek (ustawia *type_out) i payload do buf o pojemnosci buf_capacity.
+ * Jesli payload nie miesci sie w buf_capacity, nic nie czyta i zwraca -1.
+ * Po sukcesie *payload_len_out to faktycznie odebrana dlugosc.
+ * Zwraca 0 przy sukcesie, -1 przy bledzie lub rozlaczeniu w trakcie. */
 int recv_msg(int fd, MsgType *type_out, void *buf, uint32_t buf_capacity, uint32_t *payload_len_out);
 
-/* Wysyla wiadomosc MSG_OBSERVER_SNAPSHOT, ktorej payload to napis text
- * zakonczony '\0' o zmiennej dlugosci (opis stanu klientow, kolejki
- * zadan i workerow). Wewnetrznie wywoluje send_msg z dlugoscia
- * strlen(text) + 1. Zwraca 0/-1 jak send_msg. */
+/* Wysyla MSG_OBSERVER_SNAPSHOT z napisem text (zakonczonym '\0') jako payload.
+ * Wywoluje send_msg z dlugoscia strlen(text) + 1, zwraca jego wynik. */
 int send_observer_snapshot(int fd, const char *text);
 
-/* Odbiera wiadomosc MSG_OBSERVER_SNAPSHOT do bufora text_buf o pojemnosci
- * buf_capacity, gwarantujac ze odebrany napis jest zakonczony '\0' w
- * granicach bufora. Zwraca 0/-1 jak recv_msg; -1 takze gdy odebrany typ
- * wiadomosci nie jest MSG_OBSERVER_SNAPSHOT. */
+/* Odbiera MSG_OBSERVER_SNAPSHOT do text_buf o pojemnosci buf_capacity.
+ * Gwarantuje zakonczenie '\0' w granicach bufora.
+ * Zwraca 0 przy sukcesie, -1 przy bledzie recv_msg lub innym typie wiadomosci. */
 int recv_observer_snapshot(int fd, char *text_buf, uint32_t buf_capacity);
 
 #endif /* COMMON_H */
