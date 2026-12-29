@@ -10,6 +10,7 @@ typedef struct Client {
     ClientId id;
     ClientRole role;
     time_t last_seen;
+    bool busy;
     struct Client *next;
 } Client;
 
@@ -100,6 +101,14 @@ void split_into_fragments(Job *job, int n_workers);
  * Wysyla do niego MSG_JOB_ASSIGN z hash, mask, skip, limit z Fragment. */
 void assign_fragment_to_worker(Fragment *fragment, ClientId worker);
 
+
+/* Rozdaje prace wolnym workerom (busy == false).
+ * Wolane po: polaczeniu/powrocie workera, wyniku fragmentu, reclaim_fragment, queue_submit gdy nic nie jest w toku.
+ * Jesli zaden Job nie jest JOB_IN_PROGRESS: queue_pop_next_waiting, compute_keyspace, split_into_fragments wedlug liczby wolnych workerow, queue_mark_in_progress.
+ * Potem assign_fragment_to_worker dla kazdego wolnego workera i kazdego nieprzydzielonego fragmentu, dopoki starcza ktoregos z nich.
+ * Gdy fragmentow brakuje, worker czeka wolny na kolejne wywolanie - raz podzielony Job nie jest pozniej dzielony ponownie. */
+void dispatch_work(void);
+
 /* Po rozlaczeniu workera disconnected_worker zwalnia jego fragment (assigned = false).
  * Fragment moze zostac przydzielony innemu workerowi przez assign_fragment_to_worker.
  * Modyfikuje Fragment pod queue_lock. */
@@ -112,8 +121,10 @@ bool all_fragments_done(const Job *job);
 
 /* Watek obslugi jednego polaczenia (worker, submitter albo observer).
  * Petla recv_msg, switch po typie, wywolania rejestru, kolejki i brodcastu.
- * Na koncu (blad recv_msg lub rozlaczenie): registry_remove, a dla workera dodatkowo
- * reclaim_fragment. */
+ * Po registry_identify dla workera: dispatch_work.
+ * Po registry_identify dla submittera: jesli ma Job zakonczony z niewyslanym wynikiem, wysyla go MSG_JOB_RESULT (jak deliver_result_or_defer).
+ * Po MSG_JOB_RESULT od workera: fragment -> done, worker przestaje byc busy, queue_mark_done gdy to byl ostatni brakujacy fragment, potem dispatch_work.
+ * Na koncu (blad recv_msg lub rozlaczenie): registry_remove, a dla workera dodatkowo reclaim_fragment i dispatch_work. */
 void* client_thread(void *arg);
 
 /* Watek watchdog uruchamiany raz obok petli accept.
