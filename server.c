@@ -43,50 +43,60 @@ typedef struct Job {
     struct Job *next;
 } Job;
 
+/* ZASADA BLOKAD:
+ * Funkcje registry_* i queue_* NIE blokuja mutexow same.
+ * Wywolujacy musi trzymac registry_lock przed registry_*
+ * i queue_lock przed queue_*.
+ * Zwrocony wskaznik (Client*, Job*) jest wazny tylko do zwolnienia mutexu.
+ * Gdy potrzebne sa oba: najpierw queue_lock, potem registry_lock.
+ * Odwrotna kolejnosc grozi zakleszczeniem. */
+
 /* Chroni liste Client przed watkami klientow i watkiem heartbeat_watchdog. */
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Chroni kolejke Job (i jej fragmenty) przed watkami klientow.
- * queue_cond budzi watki workerow czekajace na nowe zadanie. */
+ * queue_cond sygnalizuje pojawienie sie nowego zadania. */
 static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t queue_cond = PTHREAD_COND_INITIALIZER;
 
 /* Podpina fd pod istniejacy Client o id claimed, albo tworzy nowy z nowym ClientId.
- * Modyfikuje rejestr pod registry_lock.
+ * Wymaga trzymania registry_lock.
  * Zwraca ClientId przypisany temu polaczeniu. */
 ClientId registry_identify(int fd, ClientId claimed, ClientRole role);
 
 /* Usuwa z rejestru Client o danym fd, po rozlaczeniu lub bledzie.
- * Modyfikuje liste pod registry_lock, nie zamyka samego fd. */
+ * Wymaga trzymania registry_lock, nie zamyka samego fd. */
 void registry_remove(int fd);
 
 /* Ustawia last_seen klienta id na biezacy czas po odebraniu MSG_HEARTBEAT.
- * Modyfikuje rejestr pod registry_lock. */
+ * Wymaga trzymania registry_lock. */
 void registry_touch_heartbeat(ClientId id);
 
 /* Szuka w rejestrze Client o danym id.
- * Zwraca wskaznik, albo NULL jesli nie polaczony.
- * Odczyt pod registry_lock. */
+ * Wymaga trzymania registry_lock.
+ * Zwraca wskaznik, albo NULL jesli nie polaczony. */
 Client* registry_find_by_id(ClientId id);
 
 /* Obsluguje zgloszenie hash+mask od submittera submitter.
  * Jesli para byla juz policzona (cache w istniejacym Job), zwraca ten Job bez liczenia.
- * Inaczej tworzy nowy Job w stanie JOB_WAITING, dopisuje na koniec FIFO i budzi workerow przez queue_cond.
- * Modyfikuje kolejke pod queue_lock.
+ * Inaczej tworzy nowy Job w stanie JOB_WAITING, dopisuje na koniec FIFO i sygnalizuje queue_cond.
+ * Wymaga trzymania queue_lock.
  * Zwraca utworzony lub znaleziony Job. */
 Job* queue_submit(const char *hash, const char *mask, ClientId submitter);
 
 /* Zwraca pierwsze w FIFO zadanie w stanie JOB_WAITING, bez usuwania z listy.
- * NULL gdy brak oczekujacych.
- * Odczyt pod queue_lock. */
+ * Wymaga trzymania queue_lock, az do wywolania queue_mark_in_progress,
+ * inaczej dwa watki moga dostac to samo zadanie.
+ * NULL gdy brak oczekujacych. */
 Job* queue_pop_next_waiting(void);
 
-/* Ustawia stan zadania id na JOB_IN_PROGRESS pod queue_lock. */
+/* Ustawia stan zadania id na JOB_IN_PROGRESS.
+ * Wymaga trzymania queue_lock. */
 void queue_mark_in_progress(JobId id);
 
 /* Ustawia stan zadania id na JOB_DONE_FOUND lub JOB_DONE_NOT_FOUND i zapisuje result.
  * Zapisany wynik pozwala queue_submit odpowiadac z cache przy kolejnym takim zgloszeniu.
- * Modyfikuje Job pod queue_lock. */
+ * Wymaga trzymania queue_lock. */
 void queue_mark_done(JobId id, bool found, const char *result);
 
 /* Liczy keyspace dla mask przez hashcat --keyspace i parsuje wyjscie.
